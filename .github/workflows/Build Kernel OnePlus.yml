@@ -950,27 +950,6 @@ jobs:
           curl -LSs https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh | bash
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' ./security/Kconfig
 
-      - name: Apply BT netns patch (AF_BLUETOOTH from containers)
-        run: |
-          PATCH_DIR="$GITHUB_WORKSPACE/patches/btmtk_stp_hci"
-          BASE="https://raw.githubusercontent.com/smith-dog/Action-Build/$GITHUB_SHA/patches/btmtk_stp_hci"
-          PATCHES="0003-net-bluetooth-allow-BT-sockets-from-non-init-netns.patch 0004-net-bluetooth-skip-sync-train-params-init.patch 0005-net-bluetooth-announce-mgmt-index-on-ioctl-open.patch"
-          mkdir -p "$PATCH_DIR"
-          for p in $PATCHES; do
-            if [ ! -f "$PATCH_DIR/$p" ]; then
-              echo "downloading $p ..."
-              curl -fsSL --retry 5 --retry-all-errors "$BASE/$p" -o "$PATCH_DIR/$p"                 || { echo "download failed: $p"; exit 1; }
-            fi
-          done
-          cd kernel_workspace/kernel_platform/common
-          for p in $PATCHES; do
-            git apply --check "$PATCH_DIR/$p"               || { echo "patch check failed: $p"; exit 1; }
-          done
-          for p in $PATCHES; do
-            git apply --whitespace=nowarn "$PATCH_DIR/$p"
-          done
-          echo "bt netns patch applied"
-
       # 配置信息，带*为附加项目，具有一定危险性和不确定性
       - name: Add Configuration Settings
         run: |
@@ -1019,13 +998,9 @@ jobs:
           # KernelSU配置
           set_config "CONFIG_KSU=y"
           
-          # buletooth配置：MTK consys BT 由工厂 bt_drv_6895.ko（BTIF 架构）管理，
-          # 通过 /dev/stpbt 字节管道暴露 HCI；内核提供 vhci 虚拟控制器，
-          # 用户态桥接脚本把 /dev/stpbt <-> /dev/vhci 打通后 BlueZ 即可用 hci0。
-          # 注意：MODVERSIONS 必须保持 =y——工厂 vendor 模块 vermagic 带
-          # "modversions" 标记，内核为 n 时所有 vendor 模块被拒载导致无法开机。
-          set_config "CONFIG_BT_HCIVHCI=y"
-
+          # buletooth配置
+          set_config "CONFIG_BT_MTKUART=y"
+          
           # KPM配置
           if [ "${{ github.event.inputs.KPM }}" = "KPM" ] || [ "${{ github.event.inputs.KPM }}" = "N/A" ]; then
             set_config "CONFIG_KPM=y"
@@ -1393,15 +1368,12 @@ jobs:
           fi
 
           make O=out "${MAKE_ARGS[@]}" olddefconfig --no-print-directory
-          # btmtk_stp_hci 引用 vendor 模块 wmt_drv.ko 的符号（不在本构建内），
-          # modpost 阶段将 undefined 降级为警告，符号在 insmod 时由已加载的 wmt_drv 解析
-          make -j"$(nproc --all)" O=out KBUILD_MODPOST_WARN=1 "${MAKE_ARGS[@]}"
+          make -j"$(nproc --all)" O=out "${MAKE_ARGS[@]}"
           ccache -s
 
       - name: Fallback to Build Kernel
         if: ${{ github.event.inputs.FAST_BUILD == 'false' || steps.fast_build.outputs.fallback == 'true' }}
         run: |
-          export KBUILD_MODPOST_WARN=1
           cd kernel_workspace
           if [ -f ./kernel_platform/build_with_bazel.py ]; then
             ./kernel_platform/oplus/bazel/oplus_modules_variant.sh ${{ env.CPUD }} ${{ env.BUILD_METHOD }}
@@ -1522,30 +1494,6 @@ jobs:
         with:
           name: AnyKernel3_KernelSU_${{ env.KSUVER }}_${{ steps.extract_info.outputs.value }}(${{ env.CKERNEL_VERSION }})${{ steps.suffix.outputs.value }}
           path: ./AnyKernel3/*
-
-      - name: Build stpbt vhci bridge (static aarch64)
-        run: |
-          SRC="$GITHUB_WORKSPACE/bridge/bridge.c"
-          URL="https://raw.githubusercontent.com/smith-dog/Action-Build/$GITHUB_SHA/bridge/bridge.c"
-          echo "workspace root listing (diagnostic):"
-          ls -la "$GITHUB_WORKSPACE/bridge" 2>/dev/null || echo "  (bridge/ absent from checkout)"
-          if [ ! -f "$SRC" ]; then
-            echo "bridge.c not found in checkout, downloading from raw ..."
-            mkdir -p "$(dirname "$SRC")"
-            curl -fsSL --retry 5 --retry-all-errors "$URL" -o "$SRC"                 || curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/smith-dog/Action-Build/KernelSU/bridge/bridge.c" -o "$SRC"                 || { echo "download failed"; exit 1; }
-          fi
-          sudo apt-get install -y -q gcc-aarch64-linux-gnu
-          mkdir -p bridge_out
-          cp "$SRC" ./bridge.c
-          aarch64-linux-gnu-gcc -static -O2 -s -o bridge_out/stpbt_bridge bridge.c
-          file bridge_out/stpbt_bridge
-
-      - name: Upload stpbt bridge binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: stpbt_bridge
-          path: bridge_out/*
-          if-no-files-found: warn
 
       - name: Extract and Process ZRAM Module
         if: startsWith(github.event.inputs.ZRAM, '1/')
