@@ -54,6 +54,24 @@ fun File.deleteLine(pattern: Regex) {
     writeText(out.joinToString("\n") + "\n")
 }
 
+/** sed '/pattern/,+N d' —— 删除匹配行及其后 N 行 */
+fun File.deleteLineAndFollowing(pattern: Regex, extraLines: Int) {
+    val out = mutableListOf<String>()
+    var skip = 0
+    for (line in readLines()) {
+        if (skip > 0) {
+            skip--
+            continue
+        }
+        if (pattern.containsMatchIn(line)) {
+            skip = extraLines
+            continue
+        }
+        out.add(line)
+    }
+    writeText(out.joinToString("\n") + "\n")
+}
+
 /** sed '/start/,/end/d' —— 删除从 start 到 end(含首尾)的整段,支持多段 */
 fun File.deleteBlock(start: Regex, end: Regex) {
     val out = mutableListOf<String>()
@@ -91,9 +109,12 @@ val workDir = args.getOrNull(1) ?: "kernel_workspace/kernel_platform/common"
 
 fun f(relPath: String) = File(workDir, relPath)
 fun File.rel(): String = this.path.removePrefix("$workDir/").removePrefix("$workDir\\")
-fun logApply(file: File, detail: String) = println("[apply]-${file.rel()}: $detail")
-fun logPostfix(file: File, detail: String) = println("[postfix]-${file.rel()}: $detail")
-fun logRevert(file: File, detail: String) = println("[revert]-${file.rel()}: $detail")
+val useColor = System.getenv("NO_COLOR") == null
+fun tag(name: String, code: String) =
+    if (useColor) "\u001B[${code}m[$name]\u001B[0m" else "[$name]"
+fun logApply(file: File, detail: String) = println("${tag("apply", "31")}-${file.rel()}: $detail")          // 红
+fun logPostfix(file: File, detail: String) = println("${tag("postfix", "38;5;208")}-${file.rel()}: $detail") // 橙
+fun logRevert(file: File, detail: String) = println("${tag("revert", "33")}-${file.rel()}: $detail")         // 黄
 
 val fdinfoCommentStart = Regex("""^[ \t]*/\*$""")
 val fdinfoCommentEnd = Regex("""^[ \t]*u32 mask = mark->mask & IN_ALL_EVENTS;$""")
@@ -155,11 +176,7 @@ fun applyAndroid15VmaBlock(taskMmu: File, namespace: File) {
     taskMmu.writeText(lines.joinToString("\n") + "\n")
     logApply(taskMmu, "opened a new '{ ... }' block by appending '{' to the trailing 'if (vma->vm_end > last_vma_end)' and inserting a closing '}' after the last 'last_vma_end = vma->vm_end;' statement, re-indenting that statement one level deeper")
 
-    // 3) namespace.c: 在 trace/hooks/blk.h 之后插入 trace/hooks/fs.h
-    namespace.insertAfter(Regex("""#include <trace/hooks/blk\.h>"""), "#include <trace/hooks/fs.h>")
-    logApply(namespace, "added #include <trace/hooks/fs.h> directly after #include <trace/hooks/blk.h>")
-
-    // 4) task_mmu.c: 在 "int ret = 0, copied = 0;" 之后插入两行
+    // 3) task_mmu.c: 在 "int ret = 0, copied = 0;" 之后插入两行
     taskMmu.insertAfter(
         Regex("""int ret = 0, copied = 0;"""),
         "\tunsigned int nr_subpages = __PAGE_SIZE / PAGE_SIZE;",
@@ -175,6 +192,96 @@ fun revertAndroid15VmaBlock(taskMmu: File, namespace: File) {
     logRevert(taskMmu, "removed 'unsigned int nr_subpages = __PAGE_SIZE / PAGE_SIZE;' declaration")
     taskMmu.deleteLine(Regex("""pagemap_entry_t \*res = NULL;"""))
     logRevert(taskMmu, "removed 'pagemap_entry_t *res = NULL;' declaration")
+}
+
+fun failFix(msg: String): Nothing {
+    println("${tag("postfix", "38;5;208")}-ERROR: $msg")
+    exitProcess(1)
+}
+
+fun fixSusMapTaskMmu() {
+    val file = f("fs/proc/task_mmu.c")
+    if (!file.exists()) return
+    var text = file.readText()
+    var changed = false
+
+    fun funcRange(sig: String): IntRange? {
+        val s = text.indexOf(sig)
+        if (s < 0) return null
+        val e = text.indexOf("\n}\n", s)
+        if (e < 0) return null
+        return s until (e + 3)
+    }
+
+    val smapRange = funcRange("static int show_smap(struct seq_file *m, void *v)")
+    if (smapRange != null) {
+        val body = text.substring(smapRange.first, smapRange.last + 1)
+        if (!body.contains("SUSFS_IS_INODE_SUS_MAP")) {
+            val anchor = Regex("""(?m)^[ \t]*(if \(!vma_(data_)?pages\(vma\)\)|smap_gather_stats\()""")
+            val m = anchor.find(body) ?: failFix("show_smap: anchor not found")
+            val block = "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n" +
+                "\tif (vma->vm_file) {\n" +
+                "\t\tif (SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n" +
+                "\t\t\treturn 0;\n" +
+                "\t}\n" +
+                "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP\n\n"
+            val nb = body.substring(0, m.range.first) + block + body.substring(m.range.first)
+            text = text.substring(0, smapRange.first) + nb + text.substring(smapRange.last + 1)
+            changed = true
+            logPostfix(file, "inserted SUS_MAP check at the top of show_smap()")
+        }
+    }
+
+    val rollRange = funcRange("static int show_smaps_rollup(struct seq_file *m, void *v)")
+    if (rollRange != null) {
+        val body = text.substring(rollRange.first, rollRange.last + 1)
+        if (!body.contains("SUSFS_IS_INODE_SUS_MAP")) {
+            val oldCall = Regex("""(?m)^([ \t]+)smap_gather_stats\(vma, &mss, (0|last_vma_end)\);$""")
+            val nb: String
+            if (oldCall.containsMatchIn(body)) {
+                nb = oldCall.replace(body) { mr ->
+                    val indent = mr.groupValues[1]
+                    val off = mr.groupValues[2]
+                    "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n" +
+                        "${indent}if (!vma->vm_file || !(SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))))\n" +
+                        "#endif\n" +
+                        "${indent}\tsmap_gather_stats(vma, &mss, $off);"
+                }
+                logPostfix(file, "guarded smap_gather_stats() calls in show_smaps_rollup() with SUS_MAP check (pre-refactor structure)")
+            } else {
+                val ifRe = Regex("""(?m)^([ \t]*)if \(vma->vm_start < last_vma_end\)""")
+                val endRe = Regex("""(?m)^[ \t]*last_vma_end = vma->vm_end;$""")
+                val m1 = ifRe.find(body)
+                val m2 = endRe.find(body)
+                if (m1 == null || m2 == null || m2.range.first < m1.range.first) {
+                    failFix("show_smaps_rollup: anchors not found")
+                }
+                val ind = m1.groupValues[1]
+                val blk1 = "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n" +
+                    "${ind}if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n" +
+                    "${ind}\tgoto bypass_orig_flow;\n" +
+                    "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP\n\n"
+                val blk2 = "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n" +
+                    "bypass_orig_flow:\n" +
+                    "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+                nb = body.substring(0, m1.range.first) + blk1 +
+                    body.substring(m1.range.first, m2.range.first) + blk2 +
+                    body.substring(m2.range.first)
+                logPostfix(file, "inserted bypass_orig_flow SUS_MAP skip in show_smaps_rollup() (refactored structure)")
+            }
+            text = text.substring(0, rollRange.first) + nb + text.substring(rollRange.last + 1)
+            changed = true
+        }
+    }
+
+    if (changed) {
+        file.writeText(text)
+        val rej = f("fs/proc/task_mmu.c.rej")
+        if (rej.exists()) {
+            rej.delete()
+            logPostfix(rej, "removed stale .rej after manual SUS_MAP port")
+        }
+    }
 }
 
 /** 兜底修复 */
@@ -250,6 +357,7 @@ fun applyPostPatchFixups() {
             )
             logPostfix(openC, "rewrote 3-arg getname_flags(filename, lookup_flags, NULL) calls to the 2-arg form getname_flags(filename, lookup_flags) required on this 6.12 baseline")
         }
+        fixSusMapTaskMmu()
     }
 }
 
@@ -291,22 +399,18 @@ fun apply() {
             )
             logApply(openC, "added #include <linux/mnt_idmapping.h> directly after #include <linux/compat.h>")
 
+            val idmap = f("include/linux/mnt_idmapping.h")
+            if (!idmap.exists()) {
+                idmap.writeText("/* Stub: mnt idmap helpers live in linux/fs.h on this sublevel. */\n")
+                logApply(idmap, "stubbed missing include/linux/mnt_idmapping.h")
+            }
+
             applyFdinfo(f("fs/notify/fdinfo.c"))
         }
         if (sublevel >= 123) {
             val memory = f("mm/memory.c")
             memory.deleteLine(Regex("""#include <linux/swap_slots\.h>"""))
             logApply(memory, "removed #include <linux/swap_slots.h> (now provided elsewhere on this baseline)")
-        }
-        if (sublevel >= 197) {
-            val namespace = f("fs/namespace.c")
-            namespace.deleteLine(Regex("""^#include <trace/hooks/blk\.h>$"""))
-            logApply(namespace, "removed #include <trace/hooks/blk.h>")
-        }
-        if (sublevel >= 206) {
-            val taskMmu = f("fs/proc/task_mmu.c")
-            taskMmu.deleteLine(Regex("""^#include <trace/hooks/mm\.h>$"""))
-            logApply(taskMmu, "removed #include <trace/hooks/mm.h>")
         }
     }
 
@@ -326,11 +430,6 @@ fun apply() {
                 "#include <linux/dma-buf.h>"
             )
             logApply(base, "added #include <linux/dma-buf.h> directly after #include <linux/cpufreq_times.h>")
-        }
-        if (sublevel >= 157) {
-            val namespace = f("fs/namespace.c")
-            namespace.deleteLine(Regex("""^#include <trace/hooks/blk\.h>$"""))
-            logApply(namespace, "removed #include <trace/hooks/blk.h>")
         }
     }
 
@@ -357,6 +456,11 @@ fun apply() {
     }
 
     if (kmi == "android16-6.12") {
+        if (sublevel <= 38) {
+            val exec = f("fs/exec.c")
+            exec.insertAfterFirst(Regex("""^#include <linux/ksm\.h>$"""), "#include <linux/dma-buf.h>")
+            logApply(exec, "added #include <linux/dma-buf.h> after <linux/ksm.h>")
+        }
         if (sublevel >= 58) {
             val exec = f("fs/exec.c")
             exec.deleteLine(Regex("""^#include <linux/dma-buf\.h>$"""))
@@ -417,22 +521,6 @@ fun revert() {
             )
             logRevert(memory, "restored #include <linux/swap_slots.h> directly before #ifdef CONFIG_KSU_SUSFS_SUS_MAP")
         }
-        if (sublevel >= 197) {
-            val namespace = f("fs/namespace.c")
-            namespace.insertAfter(
-                Regex("""^#include "internal\.h"$"""),
-                "#include <trace/hooks/blk.h>"
-            )
-            logRevert(namespace, "restored #include <trace/hooks/blk.h> directly after #include \"internal.h\"")
-        }
-        if (sublevel >= 206) {
-            val taskMmu = f("fs/proc/task_mmu.c")
-            taskMmu.insertAfter(
-                Regex("""^#include <linux/pkeys\.h>$"""),
-                "#include <trace/hooks/mm.h>"
-            )
-            logRevert(taskMmu, "restored #include <trace/hooks/mm.h> directly after #include <linux/pkeys.h>")
-        }
     }
 
     if (kmi == "android14-6.1") {
@@ -465,6 +553,11 @@ fun revert() {
     }
 
     if (kmi == "android16-6.12") {
+        if (sublevel <= 38) {
+            val exec = f("fs/exec.c")
+            exec.deleteLine(Regex("""^#include <linux/dma-buf\.h>$"""))
+            logRevert(exec, "removed #include <linux/dma-buf.h>")
+        }
         if (sublevel >= 58) {
             val exec = f("fs/exec.c")
             exec.insertAfterFirst(Regex("""^#include """), "#include <linux/dma-buf.h>")
@@ -483,7 +576,7 @@ when (mode) {
     "postfix" -> postfix()
     "revert" -> revert()
     else -> {
-        println("Usage: kotlin PatchFakePatches.main.kts <apply|postfix|revert> [workDir]")
+        println("Usage: kotlin SusfsCompat.kts <apply|postfix|revert> [workDir]")
         exitProcess(1)
     }
 }
