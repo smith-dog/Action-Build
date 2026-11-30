@@ -112,7 +112,7 @@ on:
         type: string
         description: "ZRAM(0关闭1开启)/算法名/大小//ZRAM (0: disable, 1: enable) / Algorithm name / Size"
         required: true
-        default: "1/lz4/12884901888"
+        default: "0/lz4kd/8589934592"
       SUFFIX:
         type: string
         description: "自定义内核后缀(不输入使用RAND_STR或-1关闭)//Custom kernel suffix (Leave blank to use RAND_STR, or -1 to disable)"
@@ -1005,9 +1005,6 @@ jobs:
           # KernelSU配置
           kcfg_set "CONFIG_KSU=y"
 
-          # buletooth配置
-          kcfg_set "CONFIG_BT_MTKUART=y"
-
           # KPM配置
           if [ "${{ github.event.inputs.KPM }}" = "KPM" ] || [ "${{ github.event.inputs.KPM }}" = "N/A" ]; then
             kcfg_set "CONFIG_KPM=y"
@@ -1079,9 +1076,6 @@ jobs:
           if [ "${{ github.event.inputs.DROID_SPACES }}" = "true" ]; then
             kcfg_set "CONFIG_NTSYNC=y"
             kcfg_set "CONFIG_MACVLAN=y"
-            kcfg_set "CONFIG_CGROUP_PIDS=y"
-            kcfg_set "CONFIG_CGROUP_DEVICE=y"
-            kcfg_set "CONFIG_BRIDGE_NETFILTER=y"
             kcfg_set "CONFIG_SYSVIPC=y"
             kcfg_set "CONFIG_DEVTMPFS=y"
             kcfg_set "CONFIG_PID_NS=y"
