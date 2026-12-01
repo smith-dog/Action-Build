@@ -531,6 +531,17 @@ jobs:
             grep -n 'max_reason' kernel_platform/msm-kernel/drivers/soc/qcom/qcom_dynamic_ramoops.c
           fi
 
+          # diag kernel: pstore/blk -> rawdump partition (flash, survives reset)
+          for cfg in kernel_platform/msm-kernel/arch/arm64/configs/vendor/sun*.config; do
+            [ -f "$cfg" ] || continue
+            grep -q '^CONFIG_PSTORE_BLK=' "$cfg" || echo 'CONFIG_PSTORE_BLK=y' >> "$cfg"
+            echo 'CONFIG_PSTORE_BLK_BLKDEV="8:11"' >> "$cfg"
+            echo 'CONFIG_PSTORE_BLK_KMSG_SIZE=1024' >> "$cfg"
+            echo 'CONFIG_PSTORE_BLK_CONSOLE_SIZE=1024' >> "$cfg"
+            echo 'CONFIG_PSTORE_BLK_MAX_REASON=0' >> "$cfg"
+            echo "pstore_blk config in $cfg:"; grep PSTORE_BLK "$cfg"
+          done
+
       - name: Kernel Version Handling
         run: |
           cd kernel_workspace/kernel_platform
