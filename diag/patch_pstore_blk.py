@@ -3,17 +3,18 @@ import sys
 p = "kernel_platform/common/fs/pstore/blk.c"
 s = open(p).read()
 
-# 1) workqueue include
 if "#include <linux/workqueue.h>" not in s:
     s = s.replace("#include <linux/mount.h>",
                   "#include <linux/mount.h>\n#include <linux/workqueue.h>", 1)
 
-# 2) make the register attempt reusable after init
 old_fn = "static int __init __best_effort_init(void)"
 assert old_fn in s, "fn anchor missing"
 s = s.replace(old_fn, "static int pstore_blk_register_once(void)", 1)
 
-# 3) add delayed retry worker before pstore_blk_init
+old_eb = "static __init const char *early_boot_devpath(const char *initial_devname)"
+assert old_eb in s, "early_boot anchor missing"
+s = s.replace(old_eb, "static const char *early_boot_devpath(const char *initial_devname)", 1)
+
 anchor = "static int __init pstore_blk_init(void)"
 assert anchor in s, "init anchor missing"
 worker = """static void pstore_blk_retry_fn(struct work_struct *w);
@@ -37,7 +38,6 @@ static void pstore_blk_retry_fn(struct work_struct *w)
 """
 s = s.replace(anchor, worker + anchor, 1)
 
-# 4) schedule retry when the initial attempt fails
 old_call = """	mutex_lock(&pstore_blk_lock);
 	ret = __best_effort_init();
 	mutex_unlock(&pstore_blk_lock);
@@ -54,4 +54,4 @@ assert old_call in s, "call anchor missing"
 s = s.replace(old_call, new_call, 1)
 
 open(p, "w").write(s)
-print("pstore_blk async retry patch applied")
+print("pstore_blk async retry patch applied (v2)")
