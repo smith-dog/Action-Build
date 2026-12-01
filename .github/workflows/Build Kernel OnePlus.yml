@@ -543,7 +543,7 @@ jobs:
           done
 
           # diag: make pstore_blk retry until UFS rawdump device appears
-          python3 "$GITHUB_WORKSPACE/diag/patch_pstore_blk.py"
+          python3 "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/diag/patch_pstore_blk.py"
 
       - name: Kernel Version Handling
         run: |
