@@ -525,6 +525,12 @@ jobs:
             sed -i 's/if check_defconfig == None:/if False:  # check_defconfig == None:/' kernel_platform/build/kernel/kleaf/common_kernels.bzl
           fi
 
+          # diag kernel: ramoops export all reboot reasons (default PANIC only)
+          if [ -f kernel_platform/msm-kernel/drivers/soc/qcom/qcom_dynamic_ramoops.c ]; then
+            sed -i 's/pdata->max_reason = KMSG_DUMP_PANIC;/pdata->max_reason = 0;/' kernel_platform/msm-kernel/drivers/soc/qcom/qcom_dynamic_ramoops.c
+            grep -n 'max_reason' kernel_platform/msm-kernel/drivers/soc/qcom/qcom_dynamic_ramoops.c
+          fi
+
       - name: Kernel Version Handling
         run: |
           cd kernel_workspace/kernel_platform
