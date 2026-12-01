@@ -3,11 +3,15 @@ import sys
 p = "kernel_platform/common/fs/pstore/blk.c"
 s = open(p).read()
 
+# allow coexisting opens: drop O_EXCL
+old_flags = "O_RDWR | O_DSYNC | O_NOATIME | O_EXCL"
+if old_flags in s:
+    s = s.replace(old_flags, "O_RDWR | O_DSYNC | O_NOATIME", 1)
+
 if "#include <linux/workqueue.h>" not in s:
     s = s.replace("#include <linux/mount.h>",
                   "#include <linux/mount.h>\n#include <linux/workqueue.h>", 1)
 
-# reusable register attempt taking an explicit path
 old_fn = "static int __init __best_effort_init(void)"
 assert old_fn in s, "fn anchor missing"
 s = s.replace(old_fn, "static int pstore_blk_register_once(const char *devpath)", 1)
@@ -61,4 +65,4 @@ assert old_init in s, "init body anchor missing"
 s = s.replace(old_init, new_init, 1)
 
 open(p, "w").write(s)
-print("pstore_blk async retry patch applied (v3, cached devpath)")
+print("pstore_blk patch v4 applied (no O_EXCL, cached path)")
