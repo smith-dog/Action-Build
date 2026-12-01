@@ -1005,6 +1005,18 @@ jobs:
           # KernelSU配置
           kcfg_set "CONFIG_KSU=y"
 
+          # Diagnostics: force persistent console capture for bootloop debugging
+          kcfg_set "CONFIG_PSTORE=y"
+          kcfg_set "CONFIG_PSTORE_CONSOLE=y"
+          kcfg_set "CONFIG_PSTORE_PMSG=y"
+          kcfg_set "CONFIG_RAMOOPS=y"
+          kcfg_set "CONFIG_PRINTK=y"
+          kcfg_set "CONFIG_DEBUG_KERNEL=y"
+          kcfg_set "CONFIG_DYNAMIC_DEBUG=y"
+          kcfg_set "CONFIG_LOG_BUF_SHIFT=24"
+          echo "DIAG_CONFIG: forced pstore/ramoops console config"
+          grep -E "CONFIG_(PSTORE|PSTORE_CONSOLE|PSTORE_PMSG|RAMOOPS|PRINTK|DEBUG_KERNEL|DYNAMIC_DEBUG|LOG_BUF_SHIFT)=" "$CONFIG_FILE" || true
+
           # KPM配置
           if [ "${{ github.event.inputs.KPM }}" = "KPM" ] || [ "${{ github.event.inputs.KPM }}" = "N/A" ]; then
             kcfg_set "CONFIG_KPM=y"
