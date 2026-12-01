@@ -1032,6 +1032,14 @@ jobs:
           kcfg_set "CONFIG_DYNAMIC_DEBUG=y"
           kcfg_set "CONFIG_LOG_BUF_SHIFT=24"
           echo "DIAG_CONFIG: forced pstore/ramoops console config"
+
+          # Diagnostics: pstore/blk -> rawdump partition (8:11), survives reset
+          kcfg_set "CONFIG_PSTORE_BLK=y"
+          kcfg_set 'CONFIG_PSTORE_BLK_BLKDEV="8:11"'
+          kcfg_set "CONFIG_PSTORE_BLK_KMSG_SIZE=1024"
+          kcfg_set "CONFIG_PSTORE_BLK_CONSOLE_SIZE=1024"
+          kcfg_set "CONFIG_PSTORE_BLK_MAX_REASON=0"
+          grep -E "CONFIG_PSTORE_BLK" "$CONFIG_FILE" || true
           grep -E "CONFIG_(PSTORE|PSTORE_CONSOLE|PSTORE_PMSG|RAMOOPS|PRINTK|DEBUG_KERNEL|DYNAMIC_DEBUG|LOG_BUF_SHIFT)=" "$CONFIG_FILE" || true
 
           # KPM配置
