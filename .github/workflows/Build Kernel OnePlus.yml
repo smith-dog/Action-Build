@@ -542,6 +542,9 @@ jobs:
             echo "pstore_blk config in $cfg:"; grep PSTORE_BLK "$cfg"
           done
 
+          # diag: make pstore_blk retry until UFS rawdump device appears
+          python3 "$GITHUB_WORKSPACE/diag/patch_pstore_blk.py"
+
       - name: Kernel Version Handling
         run: |
           cd kernel_workspace/kernel_platform
